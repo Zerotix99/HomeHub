@@ -162,7 +162,7 @@ struct SmartHomeView: View {
         let sec = state?.security
         let doorOpen = sec?.doorOpen ?? false
         let winOpen = sec?.windowOpen ?? false
-        let temp = sec?.currentTempC ?? 21.3
+        let tempText = sec.map { String(format: "%.1f °C", $0.currentTempC) } ?? "-- °C"
         let totalW = Int((state?.summary.powerWatts ?? 0).rounded())
 
         return ScrollView(.horizontal, showsIndicators: false) {
@@ -171,7 +171,7 @@ struct SmartHomeView: View {
                 statusIndicatorChip(
                     icon: doorOpen ? "door.left.hand.open" : "door.left.hand.closed",
                     title: "Wohnungstür",
-                    value: doorOpen ? "GEÖFFNET ⚠️" : "Geschlossen",
+                    value: sec == nil ? "Lade…" : (doorOpen ? "GEÖFFNET ⚠️" : "Geschlossen"),
                     color: doorOpen ? HubTheme.rose : HubTheme.emerald
                 )
 
@@ -179,7 +179,7 @@ struct SmartHomeView: View {
                 statusIndicatorChip(
                     icon: winOpen ? "window.vertical.open" : "window.vertical.closed",
                     title: "Fenster",
-                    value: winOpen ? "OFFEN ⚠️" : "Geschlossen",
+                    value: sec == nil ? "Lade…" : (winOpen ? "OFFEN ⚠️" : "Geschlossen"),
                     color: winOpen ? HubTheme.amber : HubTheme.emerald
                 )
 
@@ -187,7 +187,7 @@ struct SmartHomeView: View {
                 statusIndicatorChip(
                     icon: "thermometer.medium",
                     title: "Raumklima",
-                    value: String(format: "%.1f °C", temp),
+                    value: tempText,
                     color: HubTheme.sky
                 )
 
@@ -479,7 +479,7 @@ struct SmartHomeView: View {
     private var heatingControlCard: some View {
         let cl = state?.climate
         let isHeating = cl?.isHeating ?? false
-        let curT = cl?.currentTemp ?? 21.3
+        let curTText = cl.map { String(format: "%.1f °C", $0.currentTemp) } ?? "-- °C"
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
@@ -492,7 +492,7 @@ struct SmartHomeView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Wohnzimmer Heizung (Thermostat)")
                         .font(.system(size: 14.5, weight: .heavy))
-                    Text(String(format: "Ist-Temperatur: %.1f °C • %@", curT, isHeating ? "Heizt aktiv" : "Ausgeschaltet"))
+                    Text("Ist-Temperatur: \(curTText) • \(isHeating ? "Heizt aktiv" : "Ausgeschaltet")")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(isHeating ? HubTheme.amber : .secondary)
                 }
@@ -679,7 +679,6 @@ struct SmartHomeView: View {
                     Button {
                         Task {
                             await client.sendJellyAction(pcOn ? "/api/shutdown" : "/api/wake", fallbackMsg: pcOn ? "💤 PC geht in 0W Ruhezustand…" : "⚡ Wake-on-LAN gesendet!")
-                            await client.refreshSmartHome()
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 10) {
@@ -1060,18 +1059,22 @@ struct MediaPlayerDetailSheet: View {
 
     @State private var volume: Double = 50
 
+    private var liveMedia: SmartMediaItem {
+        client.smartHomeState?.mediaPlayers.first(where: { $0.id == media.id }) ?? media
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 18) {
                 HStack(spacing: 12) {
-                    IconBadge(symbol: media.icon, colors: [HubTheme.purple, HubTheme.sky], size: 48, iconSize: 22)
+                    IconBadge(symbol: liveMedia.icon, colors: [HubTheme.purple, HubTheme.sky], size: 48, iconSize: 22)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(media.name)
+                        Text(liveMedia.name)
                             .font(.headline)
-                        Text("\(media.brand) • \(media.room)")
+                        Text("\(liveMedia.brand) • \(liveMedia.room)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(media.subtitle)
+                        Text(liveMedia.subtitle)
                             .font(.caption.bold())
                             .foregroundStyle(HubTheme.sky)
                     }
@@ -1083,7 +1086,7 @@ struct MediaPlayerDetailSheet: View {
                 // Playback & Power Controls
                 HStack(spacing: 14) {
                     Button {
-                        Task { await client.controlMediaPlayer(id: media.id, haEntityId: media.haEntityId, action: "previous") }
+                        Task { await client.controlMediaPlayer(id: liveMedia.id, haEntityId: liveMedia.haEntityId, action: "previous") }
                     } label: {
                         Image(systemName: "backward.fill")
                             .font(.title3.bold())
@@ -1093,9 +1096,9 @@ struct MediaPlayerDetailSheet: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        Task { await client.controlMediaPlayer(id: media.id, haEntityId: media.haEntityId, action: "play_pause") }
+                        Task { await client.controlMediaPlayer(id: liveMedia.id, haEntityId: liveMedia.haEntityId, action: "play_pause") }
                     } label: {
-                        Image(systemName: media.isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: liveMedia.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title2.bold())
                             .frame(width: 68, height: 68)
                             .background(LinearGradient(colors: [HubTheme.purple, HubTheme.sky], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
@@ -1104,7 +1107,7 @@ struct MediaPlayerDetailSheet: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        Task { await client.controlMediaPlayer(id: media.id, haEntityId: media.haEntityId, action: "next") }
+                        Task { await client.controlMediaPlayer(id: liveMedia.id, haEntityId: liveMedia.haEntityId, action: "next") }
                     } label: {
                         Image(systemName: "forward.fill")
                             .font(.title3.bold())
@@ -1127,7 +1130,7 @@ struct MediaPlayerDetailSheet: View {
                     }
                     Slider(value: $volume, in: 0...100, step: 5) { editing in
                         if !editing {
-                            Task { await client.controlMediaPlayer(id: media.id, haEntityId: media.haEntityId, action: "volume", volumePct: Int(volume)) }
+                            Task { await client.controlMediaPlayer(id: liveMedia.id, haEntityId: liveMedia.haEntityId, action: "volume", volumePct: Int(volume)) }
                         }
                     }
                     .tint(HubTheme.sky)
@@ -1136,9 +1139,9 @@ struct MediaPlayerDetailSheet: View {
                 .hubCard(cornerRadius: 18)
 
                 // Device Specific Actions (Echo Show Dashboard or TV Power)
-                if media.id == "echo_show_5" {
+                if liveMedia.id == "echo_show_5" {
                     Button {
-                        Task { await client.controlMediaPlayer(id: media.id, haEntityId: media.haEntityId, action: "echo_dashboard") }
+                        Task { await client.controlMediaPlayer(id: liveMedia.id, haEntityId: liveMedia.haEntityId, action: "echo_dashboard") }
                     } label: {
                         Label("Smart-Home-Dashboard auf Echo Show 5 öffnen", systemImage: "rectangle.grid.2x2.fill")
                             .font(.subheadline.bold())
@@ -1151,7 +1154,7 @@ struct MediaPlayerDetailSheet: View {
                 } else {
                     HStack(spacing: 10) {
                         Button {
-                            Task { await client.controlMediaPlayer(id: media.id, haEntityId: media.haEntityId, action: "turn_on") }
+                            Task { await client.controlMediaPlayer(id: liveMedia.id, haEntityId: liveMedia.haEntityId, action: "turn_on") }
                         } label: {
                             Label("Einschalten / Wecken", systemImage: "power")
                                 .font(.caption.bold())
@@ -1163,7 +1166,7 @@ struct MediaPlayerDetailSheet: View {
                         .buttonStyle(.plain)
 
                         Button {
-                            Task { await client.controlMediaPlayer(id: media.id, haEntityId: media.haEntityId, action: "turn_off") }
+                            Task { await client.controlMediaPlayer(id: liveMedia.id, haEntityId: liveMedia.haEntityId, action: "turn_off") }
                         } label: {
                             Label("Standby / Aus", systemImage: "powersleep")
                                 .font(.caption.bold())
@@ -1180,7 +1183,7 @@ struct MediaPlayerDetailSheet: View {
             }
             .padding(16)
             .background(HubTheme.bg.ignoresSafeArea())
-            .navigationTitle(media.name)
+            .navigationTitle(liveMedia.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1188,7 +1191,7 @@ struct MediaPlayerDetailSheet: View {
                 }
             }
             .onAppear {
-                volume = Double(media.volumePct)
+                volume = Double(liveMedia.volumePct)
             }
         }
         .presentationDetents([.medium])
@@ -1204,6 +1207,10 @@ struct LightDetailSheet: View {
 
     @State private var isOn: Bool = true
     @State private var brightness: Double = 100
+
+    private var liveLight: SmartLightItem {
+        client.smartHomeState?.lights.first(where: { $0.id == light.id }) ?? light
+    }
 
     private let colorPresets: [(String, Int, Int, Int, Color)] = [
         ("Warm Amber", 255, 140, 20, .orange),
@@ -1251,7 +1258,9 @@ struct LightDetailSheet: View {
                                 .labelsHidden()
                                 .tint(HubTheme.amber)
                                 .onChange(of: isOn) { _, newVal in
-                                    Task { await client.controlSmartLight(id: light.id, state: newVal) }
+                                    if newVal != liveLight.isOn {
+                                        Task { await client.controlSmartLight(id: light.id, state: newVal) }
+                                    }
                                 }
                         }
 
@@ -1366,8 +1375,14 @@ struct LightDetailSheet: View {
                 }
             }
             .onAppear {
-                isOn = light.isOn
-                brightness = Double(light.brightness)
+                isOn = liveLight.isOn
+                brightness = Double(liveLight.brightness)
+            }
+            .onChange(of: liveLight.isOn) { _, newVal in
+                isOn = newVal
+            }
+            .onChange(of: liveLight.brightness) { _, newVal in
+                brightness = Double(newVal)
             }
         }
     }

@@ -1,53 +1,34 @@
-# HomeHub iOS (SwiftUI) — JellyControl + Deal Radar
+# HomeHub iOS (SwiftUI) — Smart Home, JellyControl Pro, Deal Radar & LiveContainer/JIT
 
-100 % native SwiftUI iOS-App (optimiert für **iPhone 17 Pro**, iOS 17–26+), die deine beiden Raspberry-Pi-Dienste in einer App vereint:
-* **⚡ JellyControl:** Live-Status, Apple Charts Watt-Sparkline, CPU/GPU/RAM-Telemetrie, Wake-on-LAN, Jellyfin-Direktstart, HomeServer ↔ Gaming Switch, DarkRoom RGB, Ruhezustand (0W) & alle 10 Dienste.
-* **🏷️ Deal Radar:** Alle Kleinanzeigen-Deals mit Score & Preisdrop-Tracking, Favoriten/Kontaktiert/Archiv/Notizen, Schnellscan & **Tiefenscan (alle Seiten)**, **Neues Gerät hinzufügen** (ohne URL-Gefummel) und **Preisspannen-Verwaltung & Löschen**.
-* **🔌 System & Sicherheit:** Automatisches Tailscale ↔ WLAN Routing (`100.100.2.103` ↔ `192.168.0.87`), Pi-4-Telemetrie, **Face ID-geschützter Notfall Power-Cycle** und Live-Status deines eigenen Pi Anisette-v3-Servers.
-
----
-
-## 🚀 Fertige `HomeHub.ipa` bauen (2 einfache Wege)
-
-### Weg A: Kostenlos & automatisch über GitHub Actions (ohne Mac!)
-1. Erstelle auf GitHub ein neues (auch **privates**) Repository, z. B. `HomeHub-iOS`.
-2. Öffne PowerShell in diesem Ordner (`C:\Users\magnu\Desktop\HomeHub-iOS`) und pushe das Projekt:
-   ```powershell
-   git init
-   git add .
-   git commit -m "Initial HomeHub iOS App"
-   git branch -M main
-   git remote add origin https://github.com/<DEIN-USER>/HomeHub-iOS.git
-   git push -u origin main
-   ```
-3. GitHub Actions startet automatisch den macOS-Build (`.github/workflows/build-ipa.yml`, dauert ca. 2 Minuten).
-4. Lade unter **Actions → Build HomeHub iOS IPA** (oder direkt unter **Releases**) die fertige **`HomeHub.ipa`** herunter!
-
-### Weg B: Direkt lokal auf deinem MacBook
-Kopiere den Ordner auf dein MacBook und starte im Terminal:
-```bash
-chmod +x build-mac.sh
-./build-mac.sh
-```
-Danach liegt die fertige `HomeHub.ipa` direkt im Projektordner.
+100 % native SwiftUI iOS-App (optimiert für **iPhone 17 Pro**, iOS 17–27+), die dein komplettes Raspberry-Pi-4-Ökosystem in einer App vereint:
+* **🏠 Mein Zuhause:** HomeKit-Style Steuerung für WiZ v2 Lampen, Aqara E1 Rollo (0–100 %), Kasa Heizung, Refoss Smart Plugs mit Live-Watt & 14-Tage-Chart, TV/Media/Echo Show 5 sowie Automationen & native iOS Push-Benachrichtigungen (ohne Duplikate).
+* **⚡ JellyControl Pro:** Live-Status, Apple Charts Watt-Sparkline, CPU/GPU/RAM-Telemetrie, Wake-on-LAN, Jellyfin-Direktstart, HomeServer ↔ Gaming Switch, DarkRoom RGB, Ruhezustand (0W) & alle 10 Dienste.
+* **🏷️ Deal Radar:** Alle Kleinanzeigen-Deals mit Score & Preisdrop-Tracking, Favoriten/Kontaktiert/Archiv/Notizen, Schnellscan & **Tiefenscan**, **Neues Gerät hinzufügen**, Ruhezeit (Quiet Hours) und **Preisspannen-Verwaltung**.
+* **🔌 System & Tailscale JIT:** Automatisches Tailscale ↔ WLAN Routing (`100.100.2.103` ↔ `192.168.0.90` + `raspberrypi4.local`), Live **7-Tage Signing-Monitor** für alle 3 Free-Slots (`LiveContainer`, `StikDebug`, `HomeHub`), **1-Tap LiveContainer JIT-Apps** (`MeloNX`, `DolphiniOS`, `Manic EMU`, `Henge`, `MeloCafe`, `Andarium`, `Amethyst`), Pi **Anisette v3 (`:6969`)**, **Tailscale SideStore-VPN (`10.7.0.1`)**, **SideJITServer (`:9191`)** und **Face ID-geschützter Notfall Power-Cycle**.
 
 ---
 
-## 📱 Sideloading & Automatisches 7-Tage-Signing mit deinem Raspberry Pi
+## 🚀 Fertige `HomeHub.ipa` bauen (GitHub Actions)
+Push auf `main` triggert automatisch [`.github/workflows/build-ipa.yml`](.github/workflows/build-ipa.yml) auf macOS und veröffentlicht die neue **`HomeHub.ipa`** unter **GitHub Releases** (`Zerotix99/HomeHub`).
 
-### 1. SideStore + StosVPN (einmalig)
-* Installiere **SideStore** über dein vorhandenes `iloader` auf dem iPhone 17 Pro und **StosVPN** aus dem App Store.
-* Öffne **SideStore → Einstellungen → Anisette Server** und trage deinen eigenen 24/7 Raspberry-Pi-Server ein:
-  * Im Heim-WLAN: `http://192.168.0.87:6969`
-  * *(Hinweis: Da iOS nur ein VPN gleichzeitig erlaubt, ist bei aktivem StosVPN im Heim-WLAN `192.168.0.87:6969` direkt lokal erreichbar!)*
-* Installiere **`HomeHub.ipa`** direkt in SideStore (über `+` → `HomeHub.ipa` auswählen).
+---
+
+## 📱 Sideloading & Auto-Refresh mit LiveContainer + SideStore & Raspberry Pi 4
+
+### 1. LiveContainer + SideStore (Nightly) + Tailscale (`10.7.0.1`)
+* **Slot 1:** `LiveContainer+SideStore.ipa` (Nightly über `iloader v2.4.5+`) — enthält SideStore + unbegrenzte Container-Apps.
+* **Slot 2:** `StikDebug` (für Hardware-JIT auf iOS 26+/27 A19 Pro; bei Update in SideStore *„Remove App Extensions“* wählen oder via `iloader` installieren).
+* **Slot 3:** `HomeHub` (nativer Slot für zuverlässiges `BackgroundKeepAlive` & Lockscreen-Benachrichtigungen).
+* **Anisette v3 auf deinem Pi 4:**
+  * Über Tailscale: `http://100.100.2.103:6969`
+  * Im Heim-WLAN: `http://192.168.0.90:6969`
+  * *(On-Device Anisette in SideStore deaktiviert lassen, um `-45063`-Fehler zu vermeiden.)*
+* **Tailscale SideStore-VPN:** Dein Pi stellt über `sidestore-vpn` das Subnetz `10.7.0.1` im Tailnet bereit — dadurch funktioniert SideStore-Refresh direkt bei aktivem Tailscale (auch unterwegs per 5G/LTE mit aktiviertem *Cellular Refresh*).
 
 ### 2. Vollautomatisches Re-Signing im Schlaf (iOS Kurzbefehl)
 Erstelle in der Apple **Kurzbefehle-App → Automation → + → Tageszeit** (z. B. täglich **04:00 Uhr**, „Sofort ausführen“):
-1. *(Optional)* **Wenn Batterie geladen wird**
-2. **StosVPN verbinden** (Aktion von StosVPN)
-3. **2 Sekunden warten**
-4. **SideStore → Alle Apps aktualisieren (Refresh All Apps)**
-5. **StosVPN trennen** → **Tailscale verbinden** (so bist du morgens direkt wieder im Tailnet!)
+1. **Tailscale verbinden** (falls nicht bereits aktiv)
+2. **2 Sekunden warten**
+3. **LiveContainer → Refresh All Apps**
 
-Damit verlängert dein iPhone die Signatur von **HomeHub** & **SideStore** alle paar Tage vollautomatisch – komplett ohne PC!
+Damit bleiben **LiveContainer**, **StikDebug** und **HomeHub** dauerhaft signiert – komplett ohne PC!

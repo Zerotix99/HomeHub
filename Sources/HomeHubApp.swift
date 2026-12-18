@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct HomeHubApp: App {
     @StateObject private var client = HubClient()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let tabAppearance = UITabBarAppearance()
@@ -19,6 +20,16 @@ struct HomeHubApp: App {
             RootTabView()
                 .environmentObject(client)
                 .preferredColorScheme(.dark)
+                .onChange(of: scenePhase) { _, newPhase in
+                    if newPhase == .active || newPhase == .background {
+                        BackgroundKeepAlive.shared.ensurePlaying()
+                    }
+                    if newPhase == .active {
+                        Task {
+                            await client.pollPiNotifications()
+                        }
+                    }
+                }
         }
     }
 }
@@ -89,7 +100,8 @@ struct RootTabView: View {
             async let c: () = client.fetchDealConfig()
             async let a: () = client.checkAnisetteHealth()
             async let s: () = client.checkSideJIT()
-            _ = await (sh, j, d, c, a, s)
+            async let ios: () = client.fetchIOSStatus(forceRefresh: false)
+            _ = await (sh, j, d, c, a, s, ios)
         }
     }
 }

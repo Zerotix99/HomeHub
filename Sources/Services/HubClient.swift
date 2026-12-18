@@ -36,8 +36,13 @@ enum Haptics {
 
 @MainActor
 final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+    private static let lastNotifTimestampKey = "hub_last_notif_timestamp_v2"
+    private static let processedNotifIdsKey = "hub_processed_notif_ids_v2"
+    private static let seenDealIdsKey = "hub_seen_deal_ids_v2"
+    private static let piLanMigrationKey = "hub_pi_lan_migrated_90"
+
     @AppStorage("pi_tailscale_ip") var piTailscaleIP: String = "100.100.2.103"
-    @AppStorage("pi_lan_ip") var piLanIP: String = "192.168.0.87"
+    @AppStorage("pi_lan_ip") var piLanIP: String = "192.168.0.90"
     @AppStorage("pc_tailscale_ip") var pcTailscaleIP: String = "100.77.172.23"
     @AppStorage("pc_lan_ip") var pcLanIP: String = "192.168.0.33"
     @AppStorage("connection_mode") var connectionModeRaw: String = ConnectionMode.auto.rawValue
@@ -61,14 +66,15 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
 
     // Smart Home state (HomeKit / HA / WiZ / TECHO5)
     @Published var smartHomeState: SmartHomeStateResponse?
-    private var lastDoorOpen: Bool?
-    private var lastWindowOpen: Bool?
     private var didRequestNotifAuth: Bool = false
 
-    // Central Native Notification System
-    private var lastNotifTimestamp: Double = Date().timeIntervalSince1970 - 15
+    // Central Native Notification System (single source of truth via Pi /api/notifications)
+    private var lastNotifTimestamp: Double = Date().timeIntervalSince1970
     private var notificationPollingTask: Task<Void, Never>?
-    private var processedNotifIds: Set<String> = []
+    private var isPollingNotifications: Bool = false
+    private var processedNotifIds: [String] = []
+    private var processedNotifSet: Set<String> = []
+    private var recentContentSignatures: [String: Date] = [:]
     private var seenDealIds: Set<String> = []
 
     // Deal Radar state
@@ -78,18 +84,30 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
     @Published var dealLogs: [ScanLogEntry] = []
     @Published var dealError: String?
 
-    // SideStore & SideJITServer state
+    // SideStore, LiveContainer & SideJITServer state
     @Published var anisetteOnline: Bool = false
     @Published var sideJITOnline: Bool = false
     @Published var sideJITVersion: String = ""
     @Published var sideJITApps: [JITAppEntry] = []
     @Published var isRefreshingJIT: Bool = false
+    @Published var iosStatus: IOSStatusResponse?
+    @Published var isLoadingIOSStatus: Bool = false
 
     // Toast
     @Published var toastMessage: String?
 
     let deviceUDID: String = "00008150-0011515234DA401C"
     let githubLatestIPAURL: String = "https://github.com/Zerotix99/HomeHub/releases/latest/download/HomeHub.ipa"
+
+    var appVersionString: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.6.0"
+        return short
+    }
+
+    var appBuildString: String {
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "10"
+        return build
+    }
 
     func ensureNotificationAuth() {
         guard !didRequestNotifAuth else { return }
@@ -99,9 +117,49 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
 
     override init() {
         super.init()
+        let defaults = UserDefaults.standard
+
+        // Migrate outdated Pi LAN IP (192.168.0.87 -> 192.168.0.90) once
+        if !defaults.bool(forKey: Self.piLanMigrationKey) {
+            if piLanIP == "192.168.0.87" || piLanIP.isEmpty {
+                piLanIP = "192.168.0.90"
+            }
+            defaults.set(true, forKey: Self.piLanMigrationKey)
+        }
+
+        // Restore persisted notification watermark & dedupe IDs so relaunches never replay old events
+        let savedTs = defaults.double(forKey: Self.lastNotifTimestampKey)
+        let nowTs = Date().timeIntervalSince1970
+        if savedTs > 0 && (nowTs - savedTs) < 86_400 {
+            lastNotifTimestamp = savedTs
+        } else {
+            lastNotifTimestamp = nowTs
+            defaults.set(nowTs, forKey: Self.lastNotifTimestampKey)
+        }
+
+        if let savedIds = defaults.stringArray(forKey: Self.processedNotifIdsKey) {
+            processedNotifIds = Array(savedIds.suffix(150))
+            processedNotifSet = Set(processedNotifIds)
+        }
+
+        if let savedDeals = defaults.stringArray(forKey: Self.seenDealIdsKey) {
+            seenDealIds = Set(savedDeals)
+        }
+
         UNUserNotificationCenter.current().delegate = self
         ensureNotificationAuth()
         startNotificationPolling()
+    }
+
+    private func persistNotificationState() {
+        let defaults = UserDefaults.standard
+        defaults.set(lastNotifTimestamp, forKey: Self.lastNotifTimestampKey)
+        if processedNotifIds.count > 150 {
+            let trimmed = Array(processedNotifIds.suffix(150))
+            processedNotifIds = trimmed
+            processedNotifSet = Set(trimmed)
+        }
+        defaults.set(processedNotifIds, forKey: Self.processedNotifIdsKey)
     }
 
     nonisolated func userNotificationCenter(
@@ -132,6 +190,10 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
     }
 
     func pollPiNotifications() async {
+        guard !isPollingNotifications else { return }
+        isPollingNotifications = true
+        defer { isPollingNotifications = false }
+
         if !isConnected {
             await resolveActiveHost()
         }
@@ -142,26 +204,59 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
             let (data, resp) = try await session.data(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return }
             let res = try JSONDecoder().decode(HubNotificationsResponse.self, from: data)
-            for notif in res.notifications {
-                if notif.timestamp > lastNotifTimestamp && !processedNotifIds.contains(notif.id) {
-                    processedNotifIds.insert(notif.id)
-                    lastNotifTimestamp = max(lastNotifTimestamp, notif.timestamp)
-                    postNativeNotification(title: notif.title, body: notif.body, tag: notif.tag)
+            let sorted = res.notifications.sorted { $0.timestamp < $1.timestamp }
+            var didAdvance = false
+            for notif in sorted {
+                if notif.timestamp > lastNotifTimestamp {
+                    lastNotifTimestamp = notif.timestamp
+                    didAdvance = true
                 }
+                guard !processedNotifSet.contains(notif.id) else { continue }
+                processedNotifSet.insert(notif.id)
+                processedNotifIds.append(notif.id)
+                didAdvance = true
+
+                // Skip stale notifications older than 120s (e.g. after long offline pause)
+                let age = Date().timeIntervalSince1970 - notif.timestamp
+                if age <= 120 {
+                    postNativeNotification(
+                        title: notif.title,
+                        body: notif.body,
+                        tag: notif.tag,
+                        identifier: "pi-\(notif.id)"
+                    )
+                }
+            }
+            if didAdvance {
+                persistNotificationState()
             }
         } catch {}
     }
 
-    func postNativeNotification(title: String, body: String, tag: String? = nil) {
+    func postNativeNotification(title: String, body: String, tag: String? = nil, identifier: String? = nil) {
         ensureNotificationAuth()
+
+        // Content/tag deduplication cooldown (prevents sensor bounce or duplicate deliveries within 6s)
+        let now = Date()
+        let sig = "\(tag ?? "general")|\(title.trimmingCharacters(in: .whitespacesAndNewlines))"
+        if tag != "test", let lastSent = recentContentSignatures[sig], now.timeIntervalSince(lastSent) < 6.0 {
+            return
+        }
+        recentContentSignatures[sig] = now
+        if recentContentSignatures.count > 40 {
+            recentContentSignatures = recentContentSignatures.filter { now.timeIntervalSince($0.value) < 60.0 }
+        }
+
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         if let tag {
             content.categoryIdentifier = tag
+            content.threadIdentifier = "homehub-\(tag)"
         }
-        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        let reqId = identifier ?? UUID().uuidString
+        let req = UNNotificationRequest(identifier: reqId, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
 
         showToast(title)
@@ -183,6 +278,8 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
     var jellyBaseURL: String { "http://\(activePiHost):5050" }
     var dealBaseURL: String { "http://\(activePiHost):8888" }
     var anisetteURL: String { "http://\(activePiHost):6969" }
+    var tailscaleAnisetteURL: String { "http://\(piTailscaleIP):6969" }
+    var lanAnisetteURL: String { "http://\(piLanIP):6969" }
     var sideJITURL: String { "http://\(activePiHost):9191" }
 
     var resolvedPcHost: String {
@@ -213,10 +310,20 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
         case .tailscale:
             activePiHost = piTailscaleIP
             activeRouteLabel = "Tailscale"
+            isConnected = await probeHost(piTailscaleIP)
             return
         case .lan:
             activePiHost = piLanIP
             activeRouteLabel = "WLAN"
+            if await probeHost(piLanIP) {
+                isConnected = true
+            } else if await probeHost("raspberrypi4.local") {
+                activePiHost = "raspberrypi4.local"
+                activeRouteLabel = "WLAN (mDNS)"
+                isConnected = true
+            } else {
+                isConnected = false
+            }
             return
         case .auto:
             if await probeHost(piTailscaleIP) {
@@ -226,6 +333,10 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
             } else if await probeHost(piLanIP) {
                 activePiHost = piLanIP
                 activeRouteLabel = "WLAN"
+                isConnected = true
+            } else if await probeHost("raspberrypi4.local") {
+                activePiHost = "raspberrypi4.local"
+                activeRouteLabel = "WLAN (mDNS)"
                 isConnected = true
             } else {
                 isConnected = false
@@ -245,9 +356,11 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
         }
     }
 
-    private func getJSON<T: Decodable>(_ urlString: String) async throws -> T {
+    private func getJSON<T: Decodable>(_ urlString: String, timeout: TimeInterval? = nil) async throws -> T {
         guard let url = URL(string: urlString) else { throw URLError(.badURL) }
-        let (data, resp) = try await session.data(from: url)
+        var req = URLRequest(url: url)
+        if let timeout { req.timeoutInterval = timeout }
+        let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
@@ -363,7 +476,9 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
         do {
             let items: [DealItem] = try await getJSON(urlStr)
             deals = items
-            notifyIfNewDeals(items)
+            if view == "deals" && category == "all" && query.trimmingCharacters(in: .whitespaces).isEmpty {
+                notifyIfNewDeals(items)
+            }
         } catch {
             dealError = "Fehler beim Laden der Deals"
         }
@@ -372,21 +487,28 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
     private func notifyIfNewDeals(_ newDeals: [DealItem]) {
         guard !seenDealIds.isEmpty else {
             for d in newDeals { seenDealIds.insert(d.id) }
+            UserDefaults.standard.set(Array(seenDealIds.prefix(400)), forKey: Self.seenDealIdsKey)
             return
         }
+        var didChange = false
         for d in newDeals {
             if !seenDealIds.contains(d.id) {
                 seenDealIds.insert(d.id)
+                didChange = true
                 let score = d.dealScore ?? 0
-                if score >= 60 || !d.isIgnored {
+                if score >= 60 && !d.isIgnored {
                     let loc = d.location ?? "In der Nähe"
                     postNativeNotification(
                         title: "🎯 Neuer Top-Deal: \(d.title)",
                         body: "\(d.price) • \(loc) (Score: \(score))",
-                        tag: "deal"
+                        tag: "deal",
+                        identifier: "deal-\(d.id)"
                     )
                 }
             }
+        }
+        if didChange {
+            UserDefaults.standard.set(Array(seenDealIds.prefix(400)), forKey: Self.seenDealIdsKey)
         }
     }
 
@@ -447,7 +569,7 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
     func sendTestPush() async {
         postNativeNotification(
             title: "🔔 Native iOS Test-Mitteilung",
-            body: "HomeHub empfängt alle System- & Smarthome-Benachrichtigungen direkt und nativ!",
+            body: "HomeHub empfängt alle System- & Smarthome-Benachrichtigungen direkt ohne Duplikate!",
             tag: "test"
         )
         guard let url = URL(string: "\(dealBaseURL)/api/test-ntfy") else { return }
@@ -527,7 +649,7 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
         dealLogs = (try? await getJSON("\(dealBaseURL)/api/logs")) ?? []
     }
 
-    // MARK: - Anisette & SideJITServer API
+    // MARK: - Anisette, LiveContainer & SideJITServer API
 
     func checkAnisetteHealth() async {
         guard let url = URL(string: anisetteURL) else { anisetteOnline = false; return }
@@ -539,6 +661,37 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
             anisetteOnline = (200...299).contains(code)
         } catch {
             anisetteOnline = false
+        }
+    }
+
+    func fetchIOSStatus(forceRefresh: Bool = false) async {
+        guard !isLoadingIOSStatus else { return }
+        isLoadingIOSStatus = true
+        defer { isLoadingIOSStatus = false }
+
+        let suffix = forceRefresh ? "?refresh=1" : ""
+        do {
+            let status: IOSStatusResponse = try await getJSON("\(jellyBaseURL)/api/ios/status\(suffix)", timeout: 14.0)
+            iosStatus = status
+            if let svc = status.services {
+                anisetteOnline = svc.anisetteOnline
+                if let lan = svc.piLanIp, !lan.isEmpty, lan != piLanIP, piLanIP == "192.168.0.87" {
+                    piLanIP = lan
+                }
+            }
+            if forceRefresh {
+                if status.deviceOnline {
+                    Haptics.success()
+                    showToast("✅ \(status.nativeApps.count) signierte Apps & \(status.livecontainerApps.count) LC-Apps aktualisiert")
+                } else {
+                    showToast("ℹ️ iPhone gerade nicht per WLAN-usbmux erreichbar")
+                }
+            }
+        } catch {
+            if forceRefresh {
+                Haptics.error()
+                showToast("iOS-Status konnte nicht geladen werden")
+            }
         }
     }
 
@@ -559,11 +712,12 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
         defer { isRefreshingJIT = false }
         Haptics.medium()
         await loadSideJITApps(triggerRefresh: true)
+        await fetchIOSStatus(forceRefresh: true)
         if sideJITApps.isEmpty {
             showToast("🔄 Suche iPhone… Bitte Display entsperrt lassen!")
         } else {
             Haptics.success()
-            showToast("✅ \(sideJITApps.count) JIT-Apps auf deinem iPhone gefunden!")
+            showToast("✅ \(sideJITApps.count) native Apps auf deinem iPhone gefunden!")
         }
     }
 
@@ -609,7 +763,7 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
             }
         } catch {
             Haptics.error()
-            showToast("JIT fehlgeschlagen – iPhone entsperrt & Tailscale aktiv?")
+            showToast("JIT fehlgeschlagen – iOS 27 nutzt StikDebug!")
         }
     }
 
@@ -619,22 +773,8 @@ final class HubClient: NSObject, ObservableObject, UNUserNotificationCenterDeleg
         ensureNotificationAuth()
         do {
             let st: SmartHomeStateResponse = try await getJSON("\(jellyBaseURL)/api/smarthome?t=\(Int(Date().timeIntervalSince1970))")
-            if let prevDoor = lastDoorOpen, prevDoor != st.security.doorOpen {
-                if st.security.doorOpen {
-                    postNativeNotification(title: "🚪 Wohnungstür geöffnet", body: "Die Wohnungstür wurde gerade geöffnet.", tag: "door")
-                } else {
-                    postNativeNotification(title: "🔒 Wohnungstür geschlossen", body: "Die Wohnungstür ist wieder geschlossen.", tag: "door")
-                }
-            }
-            if let prevWin = lastWindowOpen, prevWin != st.security.windowOpen {
-                if st.security.windowOpen {
-                    postNativeNotification(title: "🪟 Wohnzimmer-Fenster offen", body: "Das Wohnzimmer-Fenster wurde geöffnet (Heizungs-Schutz aktiv).", tag: "window")
-                } else {
-                    postNativeNotification(title: "✅ Wohnzimmer-Fenster zu", body: "Das Wohnzimmer-Fenster wurde wieder geschlossen.", tag: "window")
-                }
-            }
-            lastDoorOpen = st.security.doorOpen
-            lastWindowOpen = st.security.windowOpen
+            // Door/Window push notifications come exclusively from Pi /api/notifications (Home Assistant)
+            // so we never duplicate alerts here!
             smartHomeState = st
             isConnected = true
         } catch {}

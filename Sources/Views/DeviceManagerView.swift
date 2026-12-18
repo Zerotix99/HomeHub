@@ -476,6 +476,15 @@ private struct DeviceRuleCard: View {
             maxVal = Int((rule.maxPrice ?? 500).rounded())
             isOn = rule.isEnabled
         }
+        .onChange(of: rule.minPrice) { _, newMin in
+            minVal = Int((newMin ?? 0).rounded())
+        }
+        .onChange(of: rule.maxPrice) { _, newMax in
+            maxVal = Int((newMax ?? 500).rounded())
+        }
+        .onChange(of: rule.enabled) { _, _ in
+            isOn = rule.isEnabled
+        }
     }
 
     private func priceBox(title: String, value: Binding<Int>, step: Int) -> some View {
